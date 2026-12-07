@@ -1,0 +1,6 @@
+{
+  "name": "Horizons — Recherche IA & Espace Universel",
+  "description": "Moteur de recherche intelligent avec réponses sourcées sur tout le web, correspondance sémantique multimodale, traduction vocale en direct, Google Tasks, Google Chat et mondes interactifs.",
+  "requestFramePermissions": ["microphone"],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
