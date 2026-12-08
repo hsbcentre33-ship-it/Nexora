@@ -246,11 +246,25 @@ export const GoogleAccessPanel: React.FC<GoogleAccessPanelProps> = ({
     const timer = window.setTimeout(async () => {
       try {
         const res = await fetch(`/api/google/suggest?q=${encodeURIComponent(trimmed)}`);
-        if (!res.ok || cancelled) return;
-        const data = (await res.json()) as {suggestions?: string[]};
-        if (!cancelled) {
-          setSuggestions(Array.isArray(data.suggestions) ? data.suggestions : []);
-          setActiveSuggestionIdx(-1);
+        const ct = res.headers.get('content-type') || '';
+        if (res.ok && ct.includes('application/json') && !cancelled) {
+          const data = (await res.json()) as {suggestions?: string[]};
+          if (!cancelled) {
+            setSuggestions(Array.isArray(data.suggestions) ? data.suggestions : []);
+            setActiveSuggestionIdx(-1);
+          }
+          return;
+        }
+        // Static-host fallback (e.g. GitHub Pages): CORS Wikipedia OpenSearch suggestions
+        const wikiRes = await fetch(
+          `https://fr.wikipedia.org/w/api.php?action=opensearch&search=${encodeURIComponent(trimmed)}&limit=6&namespace=0&origin=*&format=json`,
+        );
+        if (wikiRes.ok && !cancelled) {
+          const wikiData = (await wikiRes.json()) as [string, string[]];
+          if (!cancelled) {
+            setSuggestions(Array.isArray(wikiData[1]) ? wikiData[1] : []);
+            setActiveSuggestionIdx(-1);
+          }
         }
       } catch {
         // ignore autocomplete errors

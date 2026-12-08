@@ -278,7 +278,8 @@ export const CyberMentorPanel: React.FC = () => {
         body: JSON.stringify({query: prompt, mode: 'chat', thinkingDepth: 'fast'}),
       });
 
-      if (!response.ok || !response.body) {
+      const ct = response.headers.get('content-type') || '';
+      if (!response.ok || !response.body || !ct.includes('text/event-stream')) {
         throw new Error('offline');
       }
 

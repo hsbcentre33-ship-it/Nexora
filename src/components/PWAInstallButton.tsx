@@ -205,14 +205,27 @@ export const PWAInstallButton: React.FC<{compact?: boolean}> = ({compact = false
 
               <div className="flex flex-col gap-2 pt-1">
                 {deviceTab === 'desktop' && (
-                  <a
-                    href="/api/mac-shortcut"
-                    download="Nexora.webloc"
-                    className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 py-2 px-4 text-xs font-semibold text-slate-900 dark:text-white hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors min-h-[40px]"
+                  <button
+                    type="button"
+                    onClick={() => {
+                      const targetUrl = appUrl || window.location.href;
+                      const safeUrl = targetUrl.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+                      const plist = `<?xml version="1.0" encoding="UTF-8"?>\n<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n<plist version="1.0">\n<dict>\n\t<key>URL</key>\n\t<string>${safeUrl}</string>\n</dict>\n</plist>\n`;
+                      const blob = new Blob([plist], {type: 'application/xml'});
+                      const blobUrl = URL.createObjectURL(blob);
+                      const a = document.createElement('a');
+                      a.href = blobUrl;
+                      a.download = 'Nexora.webloc';
+                      document.body.appendChild(a);
+                      a.click();
+                      a.remove();
+                      window.setTimeout(() => URL.revokeObjectURL(blobUrl), 1000);
+                    }}
+                    className="w-full inline-flex items-center justify-center gap-2 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-50 dark:bg-slate-800 py-2 px-4 text-xs font-semibold text-slate-900 dark:text-white hover:bg-slate-100 dark:hover:bg-slate-700 transition-colors min-h-[40px] cursor-pointer"
                   >
                     <Download className="w-4 h-4" aria-hidden="true" />
                     Télécharger le raccourci Mac (.webloc)
-                  </a>
+                  </button>
                 )}
                 {appUrl && (
                   <button

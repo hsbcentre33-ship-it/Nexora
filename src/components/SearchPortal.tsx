@@ -318,11 +318,103 @@ export const SearchPortal: React.FC<{onNavigateTab: (tab: string) => void}> = ({
       const res = await fetch(
         `/api/youtube/search?q=${encodeURIComponent(searchText)}`,
       );
+      const ct = res.headers.get('content-type') || '';
+      if (!res.ok || !ct.includes('application/json')) {
+        return [];
+      }
       const data = (await res.json()) as {videos?: YouTubeVideoItem[]};
       return Array.isArray(data.videos) ? data.videos : [];
     } catch {
       return [];
     }
+  };
+
+  const answerStaticWebFallback = async (
+    queryText: string,
+    chosenMode: ChatMode,
+    signal?: AbortSignal,
+  ): Promise<{text: string; sources?: GroundingChunk[]}> => {
+    const localCandidate = answerOfflineQuery(queryText, 'fallback');
+    if (!localCandidate.startsWith('Le serveur IA en ligne est momentanément')) {
+      return {text: localCandidate};
+    }
+
+    if (chosenMode === 'maps') {
+      const mapsUrl = `https://www.google.com/maps/search/?api=1&query=${encodeURIComponent(queryText)}`;
+      return {
+        text: `Vous pouvez ouvrir directement **${queryText}** sur Google Maps ci-dessous :`,
+        sources: [{maps: {title: `Ouvrir « ${queryText} » sur Google Maps`, uri: mapsUrl}}],
+      };
+    }
+
+    if (chosenMode === 'youtube') {
+      const ytUrl = `https://www.youtube.com/results?search_query=${encodeURIComponent(queryText)}`;
+      return {
+        text: `Voici le lien direct pour rechercher **${queryText}** sur YouTube :`,
+        sources: [{web: {title: `Rechercher « ${queryText} » sur YouTube`, uri: ytUrl}}],
+      };
+    }
+
+    try {
+      const cleanTopic = queryText
+        .replace(/^(c'est quoi|qu'est-ce que|qu'est ce que|qui est|explique|parle moi de|parle-moi de)\s+/i, '')
+        .trim() || queryText;
+
+      const searchRes = await fetch(
+        `https://fr.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(
+          cleanTopic,
+        )}&srlimit=3&utf8=&origin=*&format=json`,
+        {signal},
+      );
+      if (searchRes.ok) {
+        const searchData = (await searchRes.json()) as {
+          query?: {search?: Array<{title: string; snippet?: string}>};
+        };
+        const hits = searchData.query?.search ?? [];
+        if (hits.length > 0) {
+          const topTitle = hits[0].title;
+          let summaryText = hits[0].snippet ? hits[0].snippet.replace(/<[^>]+>/g, '').trim() : '';
+          try {
+            const sumRes = await fetch(
+              `https://fr.wikipedia.org/api/rest_v1/page/summary/${encodeURIComponent(
+                topTitle.replace(/ /g, '_'),
+              )}`,
+              {signal},
+            );
+            if (sumRes.ok) {
+              const sumJson = (await sumRes.json()) as {extract?: string};
+              if (sumJson.extract) summaryText = sumJson.extract.trim();
+            }
+          } catch {
+            // keep snippet
+          }
+          const sources: GroundingChunk[] = hits.map((h) => ({
+            web: {
+              title: `${h.title} — Wikipédia`,
+              uri: `https://fr.wikipedia.org/wiki/${encodeURIComponent(h.title.replace(/ /g, '_'))}`,
+            },
+          }));
+          sources.push({
+            web: {
+              title: `Rechercher « ${queryText} » sur Google`,
+              uri: `https://www.google.com/search?q=${encodeURIComponent(queryText)}`,
+            },
+          });
+          return {
+            text: `**${topTitle}**\n\n${summaryText}`,
+            sources,
+          };
+        }
+      }
+    } catch (err) {
+      if ((err as Error).name === 'AbortError') throw err;
+    }
+
+    const googleUrl = `https://www.google.com/search?q=${encodeURIComponent(queryText)}`;
+    return {
+      text: `Pour une recherche web complète sur **« ${queryText} »**, ouvrez le résultat Google ci-dessous ou utilisez l’onglet **Google** juste en haut.`,
+      sources: [{web: {title: `Rechercher « ${queryText} » sur Google`, uri: googleUrl}}],
+    };
   };
 
   const sendMessage = async (
@@ -481,9 +573,13 @@ export const SearchPortal: React.FC<{onNavigateTab: (tab: string) => void}> = ({
         signal: controller.signal,
       });
 
-      if (!response.ok || !response.body) {
-        const errData = await response.json().catch(() => ({}));
-        throw new Error(errData.error || `Erreur serveur (${response.status})`);
+      const ct = response.headers.get('content-type') || '';
+      if (!response.ok || !response.body || !ct.includes('text/event-stream')) {
+        if (ct.includes('application/json')) {
+          const errData = await response.json().catch(() => ({}));
+          throw new Error(errData.error || `Erreur serveur (${response.status})`);
+        }
+        throw new Error('STATIC_NO_BACKEND');
       }
 
       const processSseBlock = (block: string) => {
@@ -565,7 +661,7 @@ export const SearchPortal: React.FC<{onNavigateTab: (tab: string) => void}> = ({
       updateAssistant((m) => ({...m, elapsedMs}));
     } catch (err) {
       if ((err as Error).name === 'AbortError') return;
-      if (!navigator.onLine || err instanceof TypeError) {
+      if (!navigator.onLine) {
         const localAnswer = answerOfflineQuery(displayPrompt, 'offline');
         updateAssistant((m) => ({
           ...m,
@@ -574,13 +670,32 @@ export const SearchPortal: React.FC<{onNavigateTab: (tab: string) => void}> = ({
           elapsedMs: Math.round(performance.now() - startedAt),
         }));
       } else {
-        const localAnswer = answerOfflineQuery(displayPrompt, 'fallback');
-        updateAssistant((m) => ({
-          ...m,
-          text: localAnswer,
-          error: undefined,
-          elapsedMs: Math.round(performance.now() - startedAt),
-        }));
+        try {
+          const webFallback = await answerStaticWebFallback(
+            displayPrompt,
+            chosenMode,
+            controller.signal,
+          );
+          if (webFallback.text) {
+            cacheOnlineAnswer(displayPrompt, webFallback.text);
+          }
+          updateAssistant((m) => ({
+            ...m,
+            text: webFallback.text,
+            sources: webFallback.sources ?? m.sources,
+            error: undefined,
+            elapsedMs: Math.round(performance.now() - startedAt),
+          }));
+        } catch (fallbackErr) {
+          if ((fallbackErr as Error).name === 'AbortError') return;
+          const localAnswer = answerOfflineQuery(displayPrompt, 'fallback');
+          updateAssistant((m) => ({
+            ...m,
+            text: localAnswer,
+            error: undefined,
+            elapsedMs: Math.round(performance.now() - startedAt),
+          }));
+        }
       }
     } finally {
       if (requestIdRef.current === reqId) {
@@ -706,9 +821,13 @@ export const SearchPortal: React.FC<{onNavigateTab: (tab: string) => void}> = ({
         signal: controller.signal,
       });
 
-      if (!response.ok || !response.body) {
-        const errData = await response.json().catch(() => ({}));
-        throw new Error(errData.error || `Erreur serveur (${response.status})`);
+      const ct = response.headers.get('content-type') || '';
+      if (!response.ok || !response.body || !ct.includes('text/event-stream')) {
+        if (ct.includes('application/json')) {
+          const errData = await response.json().catch(() => ({}));
+          throw new Error(errData.error || `Erreur serveur (${response.status})`);
+        }
+        throw new Error('STATIC_NO_BACKEND');
       }
 
       const reader = response.body.getReader();
@@ -781,7 +900,7 @@ export const SearchPortal: React.FC<{onNavigateTab: (tab: string) => void}> = ({
       }));
     } catch (err) {
       if ((err as Error).name === 'AbortError') return;
-      if (!navigator.onLine || err instanceof TypeError) {
+      if (!navigator.onLine) {
         updateTarget((m) => ({
           ...m,
           text: answerOfflineQuery(prevUserMsg.text, 'offline'),
@@ -789,12 +908,28 @@ export const SearchPortal: React.FC<{onNavigateTab: (tab: string) => void}> = ({
           elapsedMs: Math.round(performance.now() - startedAt),
         }));
       } else {
-        updateTarget((m) => ({
-          ...m,
-          text: answerOfflineQuery(prevUserMsg.text, 'fallback'),
-          error: undefined,
-          elapsedMs: Math.round(performance.now() - startedAt),
-        }));
+        try {
+          const webFallback = await answerStaticWebFallback(
+            prevUserMsg.text,
+            chosenMode,
+            controller.signal,
+          );
+          updateTarget((m) => ({
+            ...m,
+            text: webFallback.text,
+            sources: webFallback.sources ?? m.sources,
+            error: undefined,
+            elapsedMs: Math.round(performance.now() - startedAt),
+          }));
+        } catch (fallbackErr) {
+          if ((fallbackErr as Error).name === 'AbortError') return;
+          updateTarget((m) => ({
+            ...m,
+            text: answerOfflineQuery(prevUserMsg.text, 'fallback'),
+            error: undefined,
+            elapsedMs: Math.round(performance.now() - startedAt),
+          }));
+        }
       }
     } finally {
       if (requestIdRef.current === reqId) {

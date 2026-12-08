@@ -407,6 +407,11 @@ export const Environment3DPanel: React.FC = () => {
           thinkingDepth: 'fast',
         }),
       });
+      const ct = res.headers.get('content-type') || '';
+      if (!res.ok || !ct.includes('text/event-stream')) {
+        setAiBrief(getOfflineAtlasSummary(clean));
+        return;
+      }
       const raw = await res.text();
       let assembled = '';
       for (const line of raw.split('\n')) {

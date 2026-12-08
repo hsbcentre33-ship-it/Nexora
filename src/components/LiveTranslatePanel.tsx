@@ -129,11 +129,116 @@ export const LiveTranslatePanel: React.FC = () => {
   const [transcripts, setTranscripts] = useState<TranscriptEntry[]>([]);
 
   const wsRef = useRef<WebSocket | null>(null);
+  const wsReadyRef = useRef<boolean>(false);
+  const speechRecRef = useRef<{stop: () => void} | null>(null);
   const inputCtxRef = useRef<AudioContext | null>(null);
   const outputCtxRef = useRef<AudioContext | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const processorRef = useRef<ScriptProcessorNode | null>(null);
   const nextStartTimeRef = useRef<number>(0);
+
+  const translateWithGooglePublic = async (
+    clean: string,
+    srcLang: string,
+    dstLang: string,
+    signal?: AbortSignal,
+  ): Promise<TextTranslationResult> => {
+    const sl = srcLang === 'auto' ? 'auto' : srcLang;
+    const url = `https://translate.googleapis.com/translate_a/single?client=gtx&sl=${encodeURIComponent(
+      sl,
+    )}&tl=${encodeURIComponent(dstLang)}&dt=t&dt=bd&dt=rm&q=${encodeURIComponent(clean)}`;
+    const res = await fetch(url, {signal});
+    if (!res.ok) throw new Error('TRANSLATE_PUBLIC_FAILED');
+    const raw = (await res.json()) as unknown[];
+
+    const segments = Array.isArray(raw?.[0]) ? (raw[0] as unknown[][]) : [];
+    const translatedParts: string[] = [];
+    let pronunciation: string | undefined;
+
+    for (const seg of segments) {
+      if (!Array.isArray(seg)) continue;
+      if (typeof seg[0] === 'string' && seg[0].length > 0) {
+        translatedParts.push(seg[0]);
+      }
+      if (!pronunciation && typeof seg[2] === 'string' && seg[2].trim()) {
+        pronunciation = seg[2].trim();
+      }
+    }
+
+    const translatedText = translatedParts.join('').trim();
+    if (!translatedText) throw new Error('TRANSLATE_EMPTY');
+
+    const detectedCode = typeof raw?.[2] === 'string' ? raw[2] : srcLang;
+    const detectedLabel =
+      LANGUAGES.find((l) => l.code === detectedCode)?.label || detectedCode.toUpperCase();
+
+    const alternatives: string[] = [];
+    if (Array.isArray(raw?.[1])) {
+      for (const group of raw[1] as unknown[][]) {
+        if (Array.isArray(group) && Array.isArray(group[1])) {
+          for (const alt of group[1]) {
+            if (
+              typeof alt === 'string' &&
+              alt.trim() &&
+              alt.trim().toLowerCase() !== translatedText.toLowerCase() &&
+              !alternatives.includes(alt.trim())
+            ) {
+              alternatives.push(alt.trim());
+              if (alternatives.length >= 4) break;
+            }
+          }
+        }
+        if (alternatives.length >= 4) break;
+      }
+    }
+
+    return {
+      translatedText,
+      detectedLanguage: detectedLabel,
+      pronunciation,
+      alternatives: alternatives.length > 0 ? alternatives : undefined,
+    };
+  };
+
+  const resolveTextTranslation = async (
+    clean: string,
+    srcLang: string,
+    dstLang: string,
+    signal?: AbortSignal,
+  ): Promise<TextTranslationResult> => {
+    // 1. Try backend /api/translate/text only when hosted with Express server
+    try {
+      const res = await fetch('/api/translate/text', {
+        method: 'POST',
+        headers: {'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          text: clean,
+          sourceLang: srcLang,
+          targetLang: dstLang,
+        }),
+        signal,
+      });
+      const ct = res.headers.get('content-type') || '';
+      if (res.ok && ct.includes('application/json')) {
+        const data = (await res.json()) as TextTranslationResult & {error?: string};
+        if (data.translatedText) {
+          return data;
+        }
+      }
+    } catch (err) {
+      if ((err as Error).name === 'AbortError') throw err;
+    }
+
+    // 2. Fallback to direct CORS translation (works on GitHub Pages & static hosts)
+    try {
+      return await translateWithGooglePublic(clean, srcLang, dstLang, signal);
+    } catch (err) {
+      if ((err as Error).name === 'AbortError') throw err;
+    }
+
+    // 3. Final built-in offline dictionary fallback
+    return translateOffline(clean, srcLang, dstLang);
+  };
 
   const runTextTranslation = async (
     textToTranslate: string,
@@ -185,21 +290,7 @@ export const LiveTranslatePanel: React.FC = () => {
     setTextError(null);
 
     try {
-      const res = await fetch('/api/translate/text', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({
-          text: clean,
-          sourceLang: srcLang,
-          targetLang: dstLang,
-        }),
-        signal: controller.signal,
-      });
-
-      const data = (await res.json()) as TextTranslationResult & {error?: string};
-      if (!res.ok) {
-        throw new Error(data.error || 'Erreur lors de la traduction.');
-      }
+      const data = await resolveTextTranslation(clean, srcLang, dstLang, controller.signal);
 
       cacheOnlineTranslation(clean, dstLang, data);
       setTextResult(data);
@@ -221,14 +312,8 @@ export const LiveTranslatePanel: React.FC = () => {
       }
     } catch (err) {
       if ((err as Error).name === 'AbortError') return;
-      if (!navigator.onLine || err instanceof TypeError) {
-        setTextResult(translateOffline(clean, srcLang, dstLang));
-        setTextError(null);
-      } else {
-        setTextError(
-          err instanceof Error ? err.message : 'Impossible de traduire ce texte.',
-        );
-      }
+      setTextResult(translateOffline(clean, srcLang, dstLang));
+      setTextError(null);
     } finally {
       setTextLoading(false);
     }
@@ -299,6 +384,14 @@ export const LiveTranslatePanel: React.FC = () => {
   };
 
   const stopSession = () => {
+    if (speechRecRef.current) {
+      try {
+        speechRecRef.current.stop();
+      } catch {
+        // ignore
+      }
+      speechRecRef.current = null;
+    }
     if (processorRef.current) {
       processorRef.current.disconnect();
       processorRef.current.onaudioprocess = null;
@@ -325,6 +418,7 @@ export const LiveTranslatePanel: React.FC = () => {
       wsRef.current.close();
       wsRef.current = null;
     }
+    wsReadyRef.current = false;
     nextStartTimeRef.current = 0;
     setStatus('idle');
   };
@@ -380,6 +474,85 @@ export const LiveTranslatePanel: React.FC = () => {
     });
   };
 
+  const startBrowserVoiceInterpreter = (): boolean => {
+    const win = window as unknown as {
+      SpeechRecognition?: new () => {
+        lang: string;
+        continuous: boolean;
+        interimResults: boolean;
+        onresult: (e: {
+          resultIndex: number;
+          results: ArrayLike<{isFinal?: boolean; 0: {transcript: string}}>;
+        }) => void;
+        onerror: () => void;
+        onend: () => void;
+        start: () => void;
+        stop: () => void;
+      };
+      webkitSpeechRecognition?: new () => {
+        lang: string;
+        continuous: boolean;
+        interimResults: boolean;
+        onresult: (e: {
+          resultIndex: number;
+          results: ArrayLike<{isFinal?: boolean; 0: {transcript: string}}>;
+        }) => void;
+        onerror: () => void;
+        onend: () => void;
+        start: () => void;
+        stop: () => void;
+      };
+    };
+
+    const SpeechCtor = win.SpeechRecognition || win.webkitSpeechRecognition;
+    if (!SpeechCtor) return false;
+
+    const rec = new SpeechCtor();
+    rec.lang = 'fr-FR';
+    rec.continuous = true;
+    rec.interimResults = false;
+    speechRecRef.current = rec;
+    setStatus('live');
+
+    rec.onresult = (event) => {
+      for (let i = event.resultIndex; i < event.results.length; i++) {
+        const resultItem = event.results[i];
+        const spoken = resultItem?.[0]?.transcript?.trim();
+        if (!spoken) continue;
+        appendTranscript('input', spoken);
+        void resolveTextTranslation(spoken, 'auto', targetLang).then((translated) => {
+          if (!translated.translatedText) return;
+          appendTranscript('output', translated.translatedText);
+          if (window.speechSynthesis) {
+            const langInfo = LANGUAGES.find((l) => l.code === targetLang);
+            const utter = new SpeechSynthesisUtterance(translated.translatedText);
+            utter.lang = langInfo?.speechLang || targetLang;
+            window.speechSynthesis.speak(utter);
+          }
+        });
+      }
+    };
+
+    rec.onerror = () => {
+      setError('Reconnaissance vocale arrêtée. Utilisez « Écrire & Traduire » + « Écouter » si besoin.');
+      stopSession();
+    };
+    rec.onend = () => {
+      if (speechRecRef.current === rec) {
+        speechRecRef.current = null;
+        setStatus('idle');
+      }
+    };
+
+    try {
+      rec.start();
+      return true;
+    } catch {
+      speechRecRef.current = null;
+      return false;
+    }
+  };
+
   const startSession = async () => {
     if (typeof navigator !== 'undefined' && !navigator.onLine) {
       setError('La traduction vocale en direct nécessite Internet. Utilisez « Écrire & Traduire » + l’écoute audio hors ligne.');
@@ -387,6 +560,16 @@ export const LiveTranslatePanel: React.FC = () => {
     }
     setError(null);
     setStatus('connecting');
+
+    const isStaticHost =
+      typeof window !== 'undefined' && window.location.hostname.endsWith('.github.io');
+    if (isStaticHost) {
+      if (!startBrowserVoiceInterpreter()) {
+        setStatus('idle');
+        setError('La traduction vocale directe n’est pas supportée par ce navigateur. Utilisez « Écrire & Traduire » + « Écouter » juste à gauche.');
+      }
+      return;
+    }
 
     try {
       const stream = await navigator.mediaDevices.getUserMedia({
@@ -409,6 +592,7 @@ export const LiveTranslatePanel: React.FC = () => {
       const protocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
       const ws = new WebSocket(`${protocol}//${window.location.host}/ws/translate`);
       wsRef.current = ws;
+      wsReadyRef.current = false;
 
       ws.onopen = () => {
         ws.send(
@@ -429,6 +613,7 @@ export const LiveTranslatePanel: React.FC = () => {
         };
 
         if (msg.type === 'ready') {
+          wsReadyRef.current = true;
           setStatus('live');
           const source = inputCtx.createMediaStreamSource(stream);
           const processor = inputCtx.createScriptProcessor(4096, 1, 1);
@@ -458,8 +643,12 @@ export const LiveTranslatePanel: React.FC = () => {
       };
 
       ws.onerror = () => {
-        setError('Connexion WebSocket interrompue.');
+        const hadReady = wsReadyRef.current;
         stopSession();
+        if (!hadReady && startBrowserVoiceInterpreter()) {
+          return;
+        }
+        setError('Traduction vocale indisponible pour le moment. Utilisez « Écrire & Traduire » + « Écouter ».');
       };
     } catch (err) {
       setError(

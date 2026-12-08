@@ -319,11 +319,15 @@ export const CodeVideoLessons: React.FC<CodeVideoLessonsProps> = ({onTryLessonCo
     setActiveYtId(null);
     try {
       const res = await fetch(`/api/youtube/search?q=${encodeURIComponent(lesson.youtubeQuery)}`);
-      if (!res.ok) throw new Error('Recherche YouTube indisponible');
+      const ct = res.headers.get('content-type') || '';
+      if (!res.ok || !ct.includes('application/json')) {
+        setYtVideos([]);
+        return;
+      }
       const data = (await res.json()) as {videos?: YouTubeItem[]};
       setYtVideos((data.videos ?? []).slice(0, 4));
     } catch {
-      setYtError('Impossible de charger les vidéos YouTube pour le moment.');
+      setYtVideos([]);
     } finally {
       setYtLoading(false);
     }
@@ -543,6 +547,18 @@ export const CodeVideoLessons: React.FC<CodeVideoLessonsProps> = ({onTryLessonCo
           </p>
         ) : ytError ? (
           <p className="text-xs text-rose-600 dark:text-rose-400">{ytError}</p>
+        ) : ytVideos.length === 0 ? (
+          <div className="rounded-xl border border-slate-200 dark:border-slate-800 bg-slate-50 dark:bg-slate-950 p-3.5 flex flex-wrap items-center justify-between gap-2 text-xs text-slate-600 dark:text-slate-300">
+            <span>Utilisez le lecteur vidéo animé ci-dessus ou ouvrez les cours vidéo YouTube :</span>
+            <a
+              href={`https://www.youtube.com/results?search_query=${encodeURIComponent(lesson.youtubeQuery)}`}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="font-semibold text-blue-600 dark:text-blue-400 hover:underline"
+            >
+              Rechercher sur YouTube ↗
+            </a>
+          </div>
         ) : (
           <div className="space-y-3">
             {activeYtId && (
