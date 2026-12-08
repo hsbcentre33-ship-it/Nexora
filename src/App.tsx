@@ -183,7 +183,7 @@ export default function App() {
             className="inline-flex items-center gap-2 text-xl font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 cursor-pointer font-display"
           >
             <img
-              src="/icon.svg"
+              src={`${import.meta.env.BASE_URL}icon.svg`}
               alt=""
               aria-hidden="true"
               className="w-6 h-6 rounded-md"
@@ -247,7 +247,7 @@ export default function App() {
             className="inline-flex items-center gap-2 text-base font-bold tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0 font-display"
           >
             <img
-              src="/icon.svg"
+              src={`${import.meta.env.BASE_URL}icon.svg`}
               alt=""
               aria-hidden="true"
               className="w-5 h-5 rounded-md"

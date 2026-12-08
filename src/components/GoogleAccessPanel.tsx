@@ -304,17 +304,42 @@ export const GoogleAccessPanel: React.FC<GoogleAccessPanelProps> = ({
           section: activeSection,
         }),
       });
-      const data = (await res.json()) as GoogleSearchPayload & {error?: string};
       if (!res.ok) {
-        throw new Error(data.error || 'Impossible de joindre Google pour le moment.');
+        throw new Error('STATIC_HOST');
       }
+      const contentType = res.headers.get('content-type') || '';
+      if (!contentType.includes('application/json')) {
+        throw new Error('STATIC_HOST');
+      }
+      const data = (await res.json()) as GoogleSearchPayload & {error?: string};
       setPayload(data);
-    } catch (err) {
-      setSearchError(
-        err instanceof Error
-          ? err.message
-          : 'Erreur réseau lors de la recherche Google.',
-      );
+    } catch {
+      // Fallback for static hosts (e.g. GitHub Pages) using CORS-enabled Wikipedia Search + direct Google URL
+      try {
+        const wikiRes = await fetch(
+          `https://fr.wikipedia.org/w/api.php?action=query&list=search&srsearch=${encodeURIComponent(activeQuery)}&srlimit=8&utf8=&origin=*&format=json`,
+        );
+        const wikiJson = (await wikiRes.json()) as {
+          query?: {search?: Array<{title: string; snippet?: string}>};
+        };
+        const stripHtml = (s: string) => s.replace(/<[^>]+>/g, '').trim();
+        const wikiResults: GoogleWebResult[] = (wikiJson.query?.search || []).map((entry) => ({
+          title: `${entry.title} — Wikipédia`,
+          url: `https://fr.wikipedia.org/wiki/${encodeURIComponent(entry.title.replace(/ /g, '_'))}`,
+          domain: 'fr.wikipedia.org',
+          snippet: entry.snippet ? stripHtml(entry.snippet) : undefined,
+        }));
+        setPayload({
+          query: activeQuery,
+          section: activeSection,
+          directGoogleUrl: buildDirectGoogleUrl(activeQuery, activeSection),
+          sourceMode: 'live_web',
+          summary: '',
+          results: wikiResults,
+        });
+      } catch {
+        setSearchError('Ouvrez directement votre recherche sur Google.com ci-contre.');
+      }
     } finally {
       setIsSearching(false);
     }

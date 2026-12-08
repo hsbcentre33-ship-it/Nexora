@@ -18,6 +18,11 @@ function getApiKey(): string | undefined {
   return process.env.GEMINI_API_KEY;
 }
 
+function hasValidGeminiKey(): boolean {
+  const k = (getApiKey() || '').trim();
+  return k.length >= 16 && k !== 'hors-ligne' && k !== 'aucune' && k !== 'demo';
+}
+
 const ai = new GoogleGenAI({
   apiKey: getApiKey(),
   httpOptions: {
@@ -404,9 +409,9 @@ async function startServer() {
         .replace(/<[^>]+>/g, '')
         .trim();
 
-    // Run Google grounding (bounded to 2.5s, skipped during brief 503 cooldown) IN PARALLEL with News RSS & Wikipedia FR
+    // Run Google grounding (bounded to 2.5s, skipped if no key or during brief 503 cooldown) IN PARALLEL with News RSS & Wikipedia FR
     const groundingTask = (async () => {
-      if (Date.now() < aiOverloadCooldownUntil) return;
+      if (!hasValidGeminiKey() || Date.now() < aiOverloadCooldownUntil) return;
       try {
         const groundedResp = await Promise.race([
           ai.models.generateContent({
@@ -765,7 +770,7 @@ async function startServer() {
 
       let emittedText = false;
 
-      if (now < aiOverloadCooldownUntil) {
+      if (!hasValidGeminiKey() || now < aiOverloadCooldownUntil) {
         throw new Error('503 UNAVAILABLE');
       }
 
