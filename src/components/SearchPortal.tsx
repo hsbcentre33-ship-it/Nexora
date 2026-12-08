@@ -165,7 +165,11 @@ export const SearchPortal: React.FC<{onNavigateTab: (tab: string) => void}> = ({
   const [conversations, setConversations] = useState<Conversation[]>(() => {
     try {
       const raw = localStorage.getItem(STORAGE_KEY);
-      return raw ? (JSON.parse(raw) as Conversation[]) : [];
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed)
+        ? (parsed as Conversation[]).filter((c) => c && Array.isArray(c.messages))
+        : [];
     } catch {
       return [];
     }
@@ -195,7 +199,9 @@ export const SearchPortal: React.FC<{onNavigateTab: (tab: string) => void}> = ({
   const [customSites, setCustomSites] = useState<SiteShortcut[]>(() => {
     try {
       const raw = localStorage.getItem('nexora_custom_sites');
-      return raw ? (JSON.parse(raw) as SiteShortcut[]) : [];
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as SiteShortcut[]) : [];
     } catch {
       return [];
     }

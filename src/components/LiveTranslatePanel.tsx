@@ -105,7 +105,9 @@ export const LiveTranslatePanel: React.FC = () => {
   const [recentTranslations, setRecentTranslations] = useState<SavedTranslation[]>(() => {
     try {
       const raw = localStorage.getItem('nexora_recent_translations_v1');
-      return raw ? (JSON.parse(raw) as SavedTranslation[]) : [];
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? (parsed as SavedTranslation[]) : [];
     } catch {
       return [];
     }
@@ -148,7 +150,8 @@ export const LiveTranslatePanel: React.FC = () => {
       sl,
     )}&tl=${encodeURIComponent(dstLang)}&dt=t&dt=bd&dt=rm&q=${encodeURIComponent(clean)}`;
     const res = await fetch(url, {signal});
-    if (!res.ok) throw new Error('TRANSLATE_PUBLIC_FAILED');
+    const ct = res.headers.get('content-type') || '';
+    if (!res.ok || !ct.includes('json')) throw new Error('TRANSLATE_PUBLIC_FAILED');
     const raw = (await res.json()) as unknown[];
 
     const segments = Array.isArray(raw?.[0]) ? (raw[0] as unknown[][]) : [];

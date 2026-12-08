@@ -11,6 +11,9 @@ export default defineConfig(() => {
 
   return {
     base: basePath,
+    build: {
+      target: ['es2020', 'safari14', 'chrome87', 'firefox90'],
+    },
     plugins: [
       react(),
       tailwindcss(),
@@ -58,6 +61,7 @@ export default defineConfig(() => {
           skipWaiting: true,
           navigateFallback: `${basePath}index.html`,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2,json}'],
+          globIgnores: ['**/assets/aistudio/**'],
           navigateFallbackDenylist: [/^\/api\//, /^\/ws\//, /google[a-z0-9]+\.html$/i, /robots\.txt$/, /sitemap\.xml$/],
           runtimeCaching: [
             {
